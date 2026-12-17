@@ -1,7 +1,7 @@
 # src/rag/vector_store.py
 """
 pgvector-backed vector store with hybrid search (dense + BM25),
-similarity search, re-ranking, and retrieval quality evaluation.
+similarity search, Reciprocal Rank Fusion, and retrieval quality evaluation.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-import openai
 import psycopg2
 import psycopg2.extras
 from openai import OpenAI
@@ -22,9 +21,9 @@ from src.rag.chunker import Chunk
 
 logger = logging.getLogger(__name__)
 
-EMBED_MODEL   = "text-embedding-3-small"
-EMBED_DIM     = 1536
-TABLE_NAME    = "rag_chunks"
+EMBED_MODEL = "text-embedding-3-small"
+EMBED_DIM = 1536
+TABLE_NAME = "rag_chunks"
 
 
 @dataclass
@@ -103,7 +102,7 @@ class VectorStore:
         results = []
         batch_size = 100
         for i in range(0, len(texts), batch_size):
-            batch = texts[i:i + batch_size]
+            batch = texts[i : i + batch_size]
             response = self.client.embeddings.create(model=EMBED_MODEL, input=batch)
             results.extend([e.embedding for e in response.data])
         return results
@@ -118,7 +117,7 @@ class VectorStore:
         conn = self._get_conn()
 
         for i in range(0, len(chunks), batch_size):
-            batch = chunks[i:i + batch_size]
+            batch = chunks[i : i + batch_size]
             texts = [c.content for c in batch]
             embeddings = self.embed_texts(texts)
 
@@ -146,7 +145,7 @@ class VectorStore:
                             c.total_chunks,
                             c.strategy,
                         )
-                        for c, emb in zip(batch, embeddings)
+                        for c, emb in zip(batch, embeddings, strict=True)
                     ],
                 )
                 conn.commit()
@@ -179,33 +178,44 @@ class VectorStore:
         logger.debug(f"Search completed in {latency:.1f}ms, {len(results)} results")
         return results
 
-    def _dense_search(self, embedding: list[float], top_k: int, source_filter: str | None) -> list[SearchResult]:
+    def _dense_search(
+        self, embedding: list[float], top_k: int, source_filter: str | None
+    ) -> list[SearchResult]:
         conn = self._get_conn()
-        filter_clause = "AND source_id = %s" if source_filter else ""
-        params = [str(embedding), top_k] if not source_filter else [str(embedding), source_filter, top_k]
+        # Named params: the query vector is used twice (score + ORDER BY), and the
+        # source filter is optional, so positional %s placeholders are easy to misalign.
+        where_clause = "WHERE source_id = %(source_id)s" if source_filter else ""
+        params = {"embedding": str(embedding), "source_id": source_filter, "top_k": top_k}
 
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(f"""
+            cur.execute(
+                f"""
                 SELECT chunk_id, content, metadata, source_id,
-                       1 - (embedding <=> %s::vector) AS score
+                       1 - (embedding <=> %(embedding)s::vector) AS score
                 FROM {TABLE_NAME}
-                {filter_clause}
-                ORDER BY embedding <=> %s::vector
-                LIMIT %s
-            """, [str(embedding)] + ([source_filter] if source_filter else []) + [top_k])
+                {where_clause}
+                ORDER BY embedding <=> %(embedding)s::vector
+                LIMIT %(top_k)s
+                """,
+                params,
+            )
             rows = cur.fetchall()
 
         return [
             SearchResult(
-                chunk_id=r["chunk_id"], content=r["content"],
-                metadata=r["metadata"] or {}, source_id=r["source_id"],
-                score=float(r["score"]), rank=i + 1,
+                chunk_id=r["chunk_id"],
+                content=r["content"],
+                metadata=r["metadata"] or {},
+                source_id=r["source_id"],
+                score=float(r["score"]),
+                rank=i + 1,
             )
             for i, r in enumerate(rows)
         ]
 
-    def _hybrid_search(self, query: str, embedding: list[float],
-                       top_k: int, source_filter: str | None) -> list[SearchResult]:
+    def _hybrid_search(
+        self, query: str, embedding: list[float], top_k: int, source_filter: str | None
+    ) -> list[SearchResult]:
         """Reciprocal Rank Fusion of dense vector + BM25 results."""
         dense = self._dense_search(embedding, top_k * 2, source_filter)
 
@@ -214,7 +224,8 @@ class VectorStore:
         params = [query, query] + ([source_filter] if source_filter else []) + [top_k * 2]
 
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(f"""
+            cur.execute(
+                f"""
                 SELECT chunk_id, content, metadata, source_id,
                        ts_rank(to_tsvector('english', content), plainto_tsquery('english', %s)) AS score
                 FROM {TABLE_NAME}
@@ -222,22 +233,28 @@ class VectorStore:
                 {filter_clause}
                 ORDER BY score DESC
                 LIMIT %s
-            """, params)
+            """,
+                params,
+            )
             bm25_rows = cur.fetchall()
 
         bm25 = [
             SearchResult(
-                chunk_id=r["chunk_id"], content=r["content"],
-                metadata=r["metadata"] or {}, source_id=r["source_id"],
-                score=float(r["score"]), rank=i + 1,
+                chunk_id=r["chunk_id"],
+                content=r["content"],
+                metadata=r["metadata"] or {},
+                source_id=r["source_id"],
+                score=float(r["score"]),
+                rank=i + 1,
             )
             for i, r in enumerate(bm25_rows)
         ]
 
         return self._rrf_fusion(dense, bm25, top_k)
 
-    def _rrf_fusion(self, dense: list[SearchResult], bm25: list[SearchResult],
-                    top_k: int, k: int = 60) -> list[SearchResult]:
+    def _rrf_fusion(
+        self, dense: list[SearchResult], bm25: list[SearchResult], top_k: int, k: int = 60
+    ) -> list[SearchResult]:
         """Reciprocal Rank Fusion scoring."""
         scores: dict[str, float] = {}
         chunk_map: dict[str, SearchResult] = {}
@@ -254,9 +271,12 @@ class VectorStore:
 
         return [
             SearchResult(
-                chunk_id=cid, content=chunk_map[cid].content,
-                metadata=chunk_map[cid].metadata, source_id=chunk_map[cid].source_id,
-                score=score, rank=i + 1,
+                chunk_id=cid,
+                content=chunk_map[cid].content,
+                metadata=chunk_map[cid].metadata,
+                source_id=chunk_map[cid].source_id,
+                score=score,
+                rank=i + 1,
             )
             for i, (cid, score) in enumerate(ranked)
         ]
@@ -289,7 +309,7 @@ class VectorStore:
 
         return {
             f"precision@{top_k}": round(np.mean(precisions), 4),
-            f"recall@{top_k}":    round(np.mean(recalls), 4),
-            "mrr":                round(np.mean(reciprocal_ranks), 4),
-            "num_queries":        len(test_queries),
+            f"recall@{top_k}": round(np.mean(recalls), 4),
+            "mrr": round(np.mean(reciprocal_ranks), 4),
+            "num_queries": len(test_queries),
         }

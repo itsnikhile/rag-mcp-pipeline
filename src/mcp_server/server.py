@@ -1,7 +1,7 @@
 # src/mcp_server/server.py
 """
 MCP (Model Context Protocol) server exposing data tools for Claude Code.
-Tools: search_data, get_context, query_schema, profile_dataset, run_query
+Tools: search_data, get_context, query_schema, profile_dataset, run_sql
 """
 
 from __future__ import annotations
@@ -9,19 +9,23 @@ from __future__ import annotations
 import json
 import logging
 import os
+from contextlib import contextmanager
 from typing import Any
 
+import psycopg2
+import psycopg2.extras
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from mcp.types import Tool, TextContent
+from mcp.types import TextContent, Tool
 
-from src.rag.vector_store import VectorStore
 from src.cleaning.profiler import DataProfiler
-from src.ingestion.connectors import PostgresConnector
+from src.mcp_server.sql_guard import UnsafeSQLError, clamp_limit, prepare_readonly_sql
+from src.rag.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
 
 app = Server("rag-data-server")
+
 
 # ── DEPENDENCY INITIALIZATION ────────────────────────────────────────────────
 def get_vector_store() -> VectorStore:
@@ -30,8 +34,31 @@ def get_vector_store() -> VectorStore:
         openai_api_key=os.environ["OPENAI_API_KEY"],
     )
 
+
 def get_profiler() -> DataProfiler:
     return DataProfiler()
+
+
+SQL_TIMEOUT_MS = int(os.environ.get("MCP_SQL_TIMEOUT_MS", "15000"))
+
+
+@contextmanager
+def db_cursor(readonly: bool = True, dict_rows: bool = True):
+    """
+    Open a connection, yield a cursor, and always close the connection.
+    Read-only by default: Postgres rejects any write inside the transaction,
+    and a statement timeout stops runaway queries from the model.
+    """
+    conn = psycopg2.connect(os.environ["DATABASE_URL"])
+    try:
+        conn.set_session(readonly=readonly)
+        factory = psycopg2.extras.RealDictCursor if dict_rows else None
+        with conn.cursor(cursor_factory=factory) as cur:
+            cur.execute("SET LOCAL statement_timeout = %s", [SQL_TIMEOUT_MS])
+            yield cur
+        conn.rollback()  # nothing to commit; end the read-only transaction
+    finally:
+        conn.close()
 
 
 # ── TOOL DEFINITIONS ─────────────────────────────────────────────────────────
@@ -48,27 +75,24 @@ async def list_tools() -> list[Tool]:
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "Natural language search query"
-                    },
+                    "query": {"type": "string", "description": "Natural language search query"},
                     "top_k": {
                         "type": "integer",
                         "description": "Number of results to return (default: 5)",
-                        "default": 5
+                        "default": 5,
                     },
                     "source_filter": {
                         "type": "string",
-                        "description": "Filter results to a specific data source ID (optional)"
+                        "description": "Filter results to a specific data source ID (optional)",
                     },
                     "hybrid": {
                         "type": "boolean",
                         "description": "Use hybrid search (dense + BM25). Default: true",
-                        "default": True
-                    }
+                        "default": True,
+                    },
                 },
-                "required": ["query"]
-            }
+                "required": ["query"],
+            },
         ),
         Tool(
             name="get_context",
@@ -82,20 +106,20 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "topic": {
                         "type": "string",
-                        "description": "The entity, topic, or concept to get context for"
+                        "description": "The entity, topic, or concept to get context for",
                     },
                     "source_id": {
                         "type": "string",
-                        "description": "Specific source document/record ID to retrieve context from"
+                        "description": "Specific source document/record ID to retrieve context from",
                     },
                     "max_tokens": {
                         "type": "integer",
                         "description": "Maximum tokens in the assembled context (default: 2000)",
-                        "default": 2000
-                    }
+                        "default": 2000,
+                    },
                 },
-                "required": ["topic"]
-            }
+                "required": ["topic"],
+            },
         ),
         Tool(
             name="query_schema",
@@ -109,11 +133,11 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "source_id": {
                         "type": "string",
-                        "description": "Source dataset ID to inspect. Leave empty to list all sources."
+                        "description": "Source dataset ID to inspect. Leave empty to list all sources.",
                     }
                 },
-                "required": []
-            }
+                "required": [],
+            },
         ),
         Tool(
             name="profile_dataset",
@@ -127,11 +151,11 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "source_id": {
                         "type": "string",
-                        "description": "The source dataset ID to profile"
+                        "description": "The source dataset ID to profile",
                     }
                 },
-                "required": ["source_id"]
-            }
+                "required": ["source_id"],
+            },
         ),
         Tool(
             name="run_sql",
@@ -143,18 +167,15 @@ async def list_tools() -> list[Tool]:
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "sql": {
-                        "type": "string",
-                        "description": "The SELECT SQL query to execute"
-                    },
+                    "sql": {"type": "string", "description": "The SELECT SQL query to execute"},
                     "limit": {
                         "type": "integer",
                         "description": "Maximum rows to return (default: 100, max: 1000)",
-                        "default": 100
-                    }
+                        "default": 100,
+                    },
                 },
-                "required": ["sql"]
-            }
+                "required": ["sql"],
+            },
         ),
     ]
 
@@ -229,27 +250,30 @@ async def _handle_get_context(args: dict) -> list[TextContent]:
 
 
 async def _handle_query_schema(args: dict) -> list[TextContent]:
-    import psycopg2
-    import psycopg2.extras
-
-    conn = psycopg2.connect(os.environ["DATABASE_URL"])
     source_id = args.get("source_id")
 
-    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+    with db_cursor() as cur:
         if source_id:
-            cur.execute("""
-                SELECT source_id, COUNT(*) as chunk_count,
-                       MIN(indexed_at) as first_indexed, MAX(indexed_at) as last_indexed,
-                       jsonb_object_keys(metadata) as metadata_key
-                FROM rag_chunks WHERE source_id = %s
-                GROUP BY source_id, metadata_key
-            """, [source_id])
+            cur.execute(
+                """
+                SELECT c.source_id,
+                       COUNT(DISTINCT c.chunk_id)               AS chunk_count,
+                       MIN(c.indexed_at)                        AS first_indexed,
+                       MAX(c.indexed_at)                        AS last_indexed,
+                       ARRAY_AGG(DISTINCT k.key ORDER BY k.key) AS metadata_keys
+                FROM rag_chunks c
+                LEFT JOIN LATERAL jsonb_object_keys(c.metadata) AS k(key) ON TRUE
+                WHERE c.source_id = %s
+                GROUP BY c.source_id
+                """,
+                [source_id],
+            )
         else:
             cur.execute("""
-                SELECT source_id, COUNT(*) as chunk_count,
-                       MIN(indexed_at) as first_indexed, MAX(indexed_at) as last_indexed
+                SELECT source_id, COUNT(*) AS chunk_count,
+                       MIN(indexed_at) AS first_indexed, MAX(indexed_at) AS last_indexed
                 FROM rag_chunks GROUP BY source_id ORDER BY chunk_count DESC
-            """)
+                """)
         rows = cur.fetchall()
 
     output = json.dumps([dict(r) for r in rows], indent=2, default=str)
@@ -257,13 +281,10 @@ async def _handle_query_schema(args: dict) -> list[TextContent]:
 
 
 async def _handle_profile_dataset(args: dict) -> list[TextContent]:
-    import psycopg2
     import pandas as pd
 
     source_id = args["source_id"]
-    conn = psycopg2.connect(os.environ["DATABASE_URL"])
-
-    with conn.cursor() as cur:
+    with db_cursor(dict_rows=False) as cur:
         cur.execute("SELECT content, metadata FROM rag_chunks WHERE source_id = %s", [source_id])
         rows = cur.fetchall()
 
@@ -280,29 +301,20 @@ async def _handle_profile_dataset(args: dict) -> list[TextContent]:
 
 
 async def _handle_run_sql(args: dict) -> list[TextContent]:
-    sql = args["sql"].strip()
-    limit = min(args.get("limit", 100), 1000)
-
-    # Safety: only allow SELECT
-    if not sql.upper().startswith("SELECT"):
-        return [TextContent(type="text", text="Error: only SELECT statements are permitted.")]
-
-    # Inject LIMIT if not present
-    if "LIMIT" not in sql.upper():
-        sql = f"{sql} LIMIT {limit}"
-
-    import psycopg2
-    import psycopg2.extras
+    limit = clamp_limit(args.get("limit", 100))
+    try:
+        sql = prepare_readonly_sql(args.get("sql", ""), limit)
+    except UnsafeSQLError as e:
+        return [TextContent(type="text", text=f"Error: {e}")]
 
     try:
-        conn = psycopg2.connect(os.environ["DATABASE_URL"])
-        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with db_cursor(readonly=True) as cur:
             cur.execute(sql)
-            rows = cur.fetchall()
+            rows = cur.fetchmany(limit)
         output = json.dumps([dict(r) for r in rows], indent=2, default=str)
         return [TextContent(type="text", text=f"{len(rows)} rows returned:\n{output}")]
-    except Exception as e:
-        return [TextContent(type="text", text=f"SQL error: {e}")]
+    except psycopg2.Error as e:
+        return [TextContent(type="text", text=f"SQL error: {e.pgerror or e}")]
 
 
 # ── ENTRYPOINT ───────────────────────────────────────────────────────────────
@@ -313,4 +325,5 @@ async def main():
 
 if __name__ == "__main__":
     import asyncio
+
     asyncio.run(main())

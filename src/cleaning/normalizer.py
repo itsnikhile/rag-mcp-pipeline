@@ -6,14 +6,12 @@ Handles the messiest real-world data scenarios.
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any
 
-import pandas as pd
 import numpy as np
+import pandas as pd
 
 logger = logging.getLogger(__name__)
 
@@ -44,22 +42,28 @@ class SchemaNormalizer:
 
     # Common column name aliases → canonical name
     DEFAULT_COLUMN_ALIASES: dict[str, list[str]] = {
-        "id":           ["record_id", "uid", "uuid", "key", "pk", "row_id"],
-        "name":         ["full_name", "fullname", "display_name", "person_name", "username"],
-        "email":        ["email_address", "e_mail", "mail", "contact_email", "user_email"],
-        "phone":        ["phone_number", "mobile", "cell", "telephone", "tel", "contact_phone"],
-        "address":      ["street_address", "addr", "street", "location", "address_line1"],
-        "city":         ["town", "city_name", "municipality"],
-        "state":        ["province", "region", "state_code"],
-        "zip":          ["zip_code", "postal_code", "postcode"],
-        "country":      ["country_code", "country_name", "nation"],
-        "created_at":   ["created", "create_date", "creation_date", "date_created", "insert_date"],
-        "updated_at":   ["updated", "update_date", "modification_date", "date_modified", "last_modified"],
-        "status":       ["state", "record_status", "active", "is_active"],
-        "amount":       ["value", "price", "cost", "total", "sum", "revenue"],
-        "description":  ["desc", "details", "notes", "comment", "text", "body", "content"],
-        "category":     ["type", "kind", "group", "segment", "class"],
-        "user_id":      ["userid", "user", "owner_id", "customer_id", "member_id"],
+        "id": ["record_id", "uid", "uuid", "key", "pk", "row_id"],
+        "name": ["full_name", "fullname", "display_name", "person_name", "username"],
+        "email": ["email_address", "e_mail", "mail", "contact_email", "user_email"],
+        "phone": ["phone_number", "mobile", "cell", "telephone", "tel", "contact_phone"],
+        "address": ["street_address", "addr", "street", "location", "address_line1"],
+        "city": ["town", "city_name", "municipality"],
+        "state": ["province", "region", "state_code"],
+        "zip": ["zip_code", "postal_code", "postcode"],
+        "country": ["country_code", "country_name", "nation"],
+        "created_at": ["created", "create_date", "creation_date", "date_created", "insert_date"],
+        "updated_at": [
+            "updated",
+            "update_date",
+            "modification_date",
+            "date_modified",
+            "last_modified",
+        ],
+        "status": ["state", "record_status", "active", "is_active"],
+        "amount": ["value", "price", "cost", "total", "sum", "revenue"],
+        "description": ["desc", "details", "notes", "comment", "text", "body", "content"],
+        "category": ["type", "kind", "group", "segment", "class"],
+        "user_id": ["userid", "user", "owner_id", "customer_id", "member_id"],
     }
 
     def __init__(
@@ -114,10 +118,7 @@ class SchemaNormalizer:
 
     def _normalize_columns(self, df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
         # Normalize column name format first
-        df.columns = [
-            re.sub(r"[^a-z0-9_]", "_", c.lower().strip()).strip("_")
-            for c in df.columns
-        ]
+        df.columns = [re.sub(r"[^a-z0-9_]", "_", c.lower().strip()).strip("_") for c in df.columns]
 
         # Apply explicit column map
         remapped = {}
@@ -165,15 +166,17 @@ class SchemaNormalizer:
                 elif dtype in ("float", "float64"):
                     df[col] = pd.to_numeric(df[col], errors="coerce")
                 elif dtype == "datetime":
-                    df[col] = pd.to_datetime(df[col], infer_datetime_format=True, errors="coerce")
+                    df[col] = pd.to_datetime(df[col], errors="coerce")
                 elif dtype == "bool":
-                    df[col] = df[col].map({"true": True, "false": False, "1": True, "0": False, 1: True, 0: False})
+                    df[col] = df[col].map(
+                        {"true": True, "false": False, "1": True, "0": False, 1: True, 0: False}
+                    )
                 coercions[col] = dtype
             except Exception as e:
                 logger.warning(f"Type coercion failed for {col} → {dtype}: {e}")
 
         # Auto-detect numeric strings
-        for col in df.select_dtypes(include="object").columns:
+        for col in df.select_dtypes(include=["object", "string"]).columns:
             sample = df[col].dropna().head(100)
             numeric_ratio = sample.apply(lambda x: _is_numeric(str(x))).mean()
             if numeric_ratio > 0.9:
@@ -183,18 +186,20 @@ class SchemaNormalizer:
         return df, coercions
 
     def _standardize_text(self, df: pd.DataFrame) -> pd.DataFrame:
-        str_cols = df.select_dtypes(include="object").columns
+        str_cols = df.select_dtypes(include=["object", "string"]).columns
         for col in str_cols:
             df[col] = df[col].str.strip()
             # Replace empty strings with NaN
-            df[col] = df[col].replace({"": np.nan, "N/A": np.nan, "NULL": np.nan, "null": np.nan, "None": np.nan})
+            df[col] = df[col].replace(
+                {"": np.nan, "N/A": np.nan, "NULL": np.nan, "null": np.nan, "None": np.nan}
+            )
         return df
 
     def _standardize_dates(self, df: pd.DataFrame) -> pd.DataFrame:
         date_pattern = re.compile(r"date|timestamp|created|updated|modified|at$", re.IGNORECASE)
         for col in df.columns:
-            if date_pattern.search(col) and df[col].dtype == "object":
-                converted = pd.to_datetime(df[col], infer_datetime_format=True, errors="coerce")
+            if date_pattern.search(col) and _is_text(df[col]):
+                converted = pd.to_datetime(df[col], errors="coerce")
                 if converted.notna().sum() / max(df[col].notna().sum(), 1) > 0.7:
                     df[col] = converted
         return df
@@ -202,14 +207,14 @@ class SchemaNormalizer:
     def _standardize_phones(self, df: pd.DataFrame) -> pd.DataFrame:
         phone_cols = [c for c in df.columns if "phone" in c or "mobile" in c or "tel" in c]
         for col in phone_cols:
-            if df[col].dtype == "object":
+            if _is_text(df[col]):
                 df[col] = df[col].str.replace(r"[^\d+]", "", regex=True)
         return df
 
     def _standardize_emails(self, df: pd.DataFrame) -> pd.DataFrame:
         email_cols = [c for c in df.columns if "email" in c or "mail" in c]
         for col in email_cols:
-            if df[col].dtype == "object":
+            if _is_text(df[col]):
                 df[col] = df[col].str.lower().str.strip()
         return df
 
@@ -228,6 +233,11 @@ class SchemaNormalizer:
         if dupes > 0:
             issues.append(f"Removed {dupes} duplicate rows")
         return df.reset_index(drop=True)
+
+
+def _is_text(series: pd.Series) -> bool:
+    """True for text columns on both pandas 2 (object) and pandas 3 (str dtype)."""
+    return pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series)
 
 
 def _is_numeric(s: str) -> bool:

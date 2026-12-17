@@ -10,7 +10,6 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-import numpy as np
 import pandas as pd
 
 logger = logging.getLogger(__name__)
@@ -83,10 +82,10 @@ class DataProfiler:
     - Schema drift vs a reference profile
     """
 
-    NULL_RATE_THRESHOLD  = 0.20   # warn if >20% null
-    UNIQUE_RATE_HIGH     = 0.99   # warn if almost all values unique (possible ID column not deduped)
-    UNIQUE_RATE_LOW      = 0.005  # warn if almost no variety (possible constant column)
-    OUTLIER_STD_FACTOR   = 4.0    # flag values > 4 stddevs from mean
+    NULL_RATE_THRESHOLD = 0.20  # warn if >20% null
+    UNIQUE_RATE_HIGH = 0.99  # warn if almost all values unique (possible ID column not deduped)
+    UNIQUE_RATE_LOW = 0.005  # warn if almost no variety (possible constant column)
+    OUTLIER_STD_FACTOR = 4.0  # flag values > 4 stddevs from mean
 
     def profile(self, df: pd.DataFrame, source: str = "unknown") -> DataProfile:
         col_profiles = [self._profile_column(df[col]) for col in df.columns]
@@ -115,10 +114,12 @@ class DataProfiler:
         alerts = []
 
         if current.schema_hash != reference.schema_hash:
-            alerts.append(f"SCHEMA DRIFT: hash changed {reference.schema_hash[:8]} → {current.schema_hash[:8]}")
+            alerts.append(
+                f"SCHEMA DRIFT: hash changed {reference.schema_hash[:8]} → {current.schema_hash[:8]}"
+            )
 
         # Check for new/missing columns
-        current_cols  = {c.name for c in current.columns}
+        current_cols = {c.name for c in current.columns}
         reference_cols = {c.name for c in reference.columns}
         for col in current_cols - reference_cols:
             alerts.append(f"NEW COLUMN: {col}")
@@ -166,10 +167,10 @@ class DataProfiler:
         )
 
         if pd.api.types.is_numeric_dtype(series):
-            profile.min  = float(non_null.min()) if len(non_null) else None
-            profile.max  = float(non_null.max()) if len(non_null) else None
+            profile.min = float(non_null.min()) if len(non_null) else None
+            profile.max = float(non_null.max()) if len(non_null) else None
             profile.mean = float(non_null.mean()) if len(non_null) else None
-            profile.std  = float(non_null.std())  if len(non_null) > 1 else None
+            profile.std = float(non_null.std()) if len(non_null) > 1 else None
 
         profile.anomalies = self._detect_column_anomalies(series, profile)
         return profile
@@ -181,7 +182,9 @@ class DataProfiler:
             anomalies.append(f"High null rate: {profile.null_rate:.1%}")
 
         if profile.unique_rate > self.UNIQUE_RATE_HIGH and not series.name.endswith("_id"):
-            anomalies.append(f"Near-unique values ({profile.unique_rate:.1%}) — possible un-deduped ID")
+            anomalies.append(
+                f"Near-unique values ({profile.unique_rate:.1%}) — possible un-deduped ID"
+            )
 
         if profile.unique_rate < self.UNIQUE_RATE_LOW and profile.count > 100:
             anomalies.append(f"Near-constant column ({profile.unique_count} unique values)")
@@ -191,11 +194,15 @@ class DataProfiler:
             z_scores = (non_null - profile.mean) / profile.std
             outlier_count = (z_scores.abs() > self.OUTLIER_STD_FACTOR).sum()
             if outlier_count > 0:
-                anomalies.append(f"{outlier_count} statistical outliers (>{self.OUTLIER_STD_FACTOR}σ)")
+                anomalies.append(
+                    f"{outlier_count} statistical outliers (>{self.OUTLIER_STD_FACTOR}σ)"
+                )
 
         return anomalies
 
-    def _detect_dataset_anomalies(self, df: pd.DataFrame, col_profiles: list[ColumnProfile]) -> list[str]:
+    def _detect_dataset_anomalies(
+        self, df: pd.DataFrame, col_profiles: list[ColumnProfile]
+    ) -> list[str]:
         anomalies = []
         high_null_cols = [c.name for c in col_profiles if c.null_rate > 0.5]
         if high_null_cols:
@@ -206,5 +213,6 @@ class DataProfiler:
 
     def _schema_hash(self, df: pd.DataFrame) -> str:
         import hashlib
-        schema_str = "|".join(f"{c}:{t}" for c, t in zip(df.columns, df.dtypes))
+
+        schema_str = "|".join(f"{c}:{t}" for c, t in zip(df.columns, df.dtypes, strict=True))
         return hashlib.md5(schema_str.encode()).hexdigest()
