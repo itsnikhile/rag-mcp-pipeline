@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import json
 import os
+from contextlib import closing
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from pydantic import BaseModel, Field
 
 router = APIRouter()
@@ -55,6 +57,7 @@ class ProfileRequest(BaseModel):
 async def search(req: SearchRequest, request: Request):
     """Semantic + hybrid search over indexed data."""
     import time
+
     vs = request.app.state.vector_store
     t0 = time.perf_counter()
 
@@ -66,7 +69,7 @@ async def search(req: SearchRequest, request: Request):
             hybrid=req.hybrid,
         )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
     latency = round((time.perf_counter() - t0) * 1000, 1)
 
@@ -91,14 +94,16 @@ async def search(req: SearchRequest, request: Request):
 @router.post("/ingest", response_model=IngestResponse)
 async def ingest(req: IngestRequest, request: Request, background_tasks: BackgroundTasks):
     """Ingest, clean, chunk, embed, and index a data source."""
-    from src.ingestion.connectors import CSVConnector, JSONConnector
     from src.cleaning.normalizer import SchemaNormalizer
     from src.cleaning.profiler import DataProfiler
-    from src.rag.chunker import DocumentChunker, ChunkStrategy
+    from src.ingestion.connectors import CSVConnector, JSONConnector
+    from src.rag.chunker import ChunkStrategy, DocumentChunker
 
     # Load data
     if req.source_type == "csv":
-        connector = CSVConnector(req.source_path, source_id=req.source_id, column_map=req.column_map or {})
+        connector = CSVConnector(
+            req.source_path, source_id=req.source_id, column_map=req.column_map or {}
+        )
     elif req.source_type == "json":
         connector = JSONConnector(req.source_path, source_id=req.source_id)
     else:
@@ -119,8 +124,14 @@ async def ingest(req: IngestRequest, request: Request, background_tasks: Backgro
     # Chunk
     strategy = ChunkStrategy(req.chunk_strategy)
     chunker = DocumentChunker(strategy=strategy, chunk_size=req.chunk_size)
-    text_cols = req.text_columns or [c for c in norm_result.df.select_dtypes(include="object").columns
-                                      if not c.startswith("_")][:3]
+    text_cols = (
+        req.text_columns
+        or [
+            c
+            for c in norm_result.df.select_dtypes(include=["object", "string"]).columns
+            if not c.startswith("_")
+        ][:3]
+    )
     chunks = chunker.chunk_dataframe(
         norm_result.df,
         text_cols=text_cols,
@@ -143,23 +154,25 @@ async def ingest(req: IngestRequest, request: Request, background_tasks: Backgro
 @router.post("/profile")
 async def profile_dataset(req: ProfileRequest, request: Request):
     """Run a data quality profile on an indexed source."""
-    import psycopg2
     import pandas as pd
+    import psycopg2
+
     from src.cleaning.profiler import DataProfiler
 
     try:
-        conn = psycopg2.connect(os.environ["DATABASE_URL"])
-        with conn.cursor() as cur:
-            cur.execute("SELECT metadata FROM rag_chunks WHERE source_id = %s LIMIT 1000", [req.source_id])
+        with closing(psycopg2.connect(os.environ["DATABASE_URL"])) as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT metadata FROM rag_chunks WHERE source_id = %s LIMIT 1000", [req.source_id]
+            )
             rows = cur.fetchall()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except psycopg2.Error as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
     if not rows:
         raise HTTPException(status_code=404, detail=f"Source not found: {req.source_id}")
 
-    import json
-    records = [json.loads(r[0]) for r in rows if r[0]]
+    # psycopg2 already decodes JSONB to dict; only parse if we got a string.
+    records = [r[0] if isinstance(r[0], dict) else json.loads(r[0]) for r in rows if r[0]]
     df = pd.json_normalize(records)
 
     profiler = DataProfiler()
@@ -176,8 +189,10 @@ async def list_sources(request: Request):
     import psycopg2.extras
 
     try:
-        conn = psycopg2.connect(os.environ["DATABASE_URL"])
-        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with (
+            closing(psycopg2.connect(os.environ["DATABASE_URL"])) as conn,
+            conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur,
+        ):
             cur.execute("""
                 SELECT source_id, COUNT(*) as chunk_count,
                        MIN(indexed_at) as first_indexed,
@@ -187,8 +202,8 @@ async def list_sources(request: Request):
                 ORDER BY last_indexed DESC
             """)
             return [dict(r) for r in cur.fetchall()]
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except psycopg2.Error as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/evaluate")
