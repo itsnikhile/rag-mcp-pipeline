@@ -1,5 +1,5 @@
 # tests/unit/test_normalizer.py
-"""Unit tests for SchemaNormalizer — messy data cleaning logic."""
+"""Unit tests for SchemaNormalizer, messy data cleaning logic."""
 
 import pandas as pd
 import pytest
@@ -51,7 +51,7 @@ class TestSchemaNormalizer:
     def test_deduplication(self, messy_df):
         norm = SchemaNormalizer()
         result = norm.normalize(messy_df)
-        # Row 2 and 3 are duplicates — should be removed
+        # Row 2 and 3 are duplicates, should be removed
         assert result.dropped_rows >= 1
         assert result.final_rows < result.original_rows
 

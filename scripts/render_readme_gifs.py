@@ -644,7 +644,7 @@ def rrf_frame(cx, t):
     ca = ease(seg(t, 9.0, 9.6))
     text(
         cx,
-        "Chunks found by both retrievers (amber) outrank strong single-retriever hits — no score normalization needed.",
+        "Chunks found by both retrievers (amber) outrank strong single-retriever hits, no score normalization needed.",
         W / 2,
         H - 30,
         12.5,

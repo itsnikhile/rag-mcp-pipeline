@@ -183,7 +183,7 @@ class DataProfiler:
 
         if profile.unique_rate > self.UNIQUE_RATE_HIGH and not series.name.endswith("_id"):
             anomalies.append(
-                f"Near-unique values ({profile.unique_rate:.1%}) — possible un-deduped ID"
+                f"Near-unique values ({profile.unique_rate:.1%}), possible un-deduped ID"
             )
 
         if profile.unique_rate < self.UNIQUE_RATE_LOW and profile.count > 100:

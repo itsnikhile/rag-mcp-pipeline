@@ -21,7 +21,7 @@ class ChunkStrategy(str, Enum):
     FIXED = "fixed"  # Fixed token size with overlap
     SENTENCE = "sentence"  # Split on sentence boundaries
     PARAGRAPH = "paragraph"  # Split on paragraph breaks
-    # Planned — currently fall back to SENTENCE (a warning is logged):
+    # Planned. Currently fall back to SENTENCE (a warning is logged):
     SEMANTIC = "semantic"  # Semantic similarity-based splitting
     STRUCTURED = "structured"  # Field-aware chunking for tabular data
 

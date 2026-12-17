@@ -1,6 +1,6 @@
 # src/ingestion/connectors.py
 """
-Multi-source data connectors — CSV, JSON, PostgreSQL, REST APIs.
+Multi-source data connectors: CSV, JSON, PostgreSQL, REST APIs.
 Each connector returns a normalized pandas DataFrame with provenance metadata.
 """
 
@@ -144,7 +144,7 @@ class CSVConnector(BaseConnector):
 # ─── JSON CONNECTOR ─────────────────────────────────────────────────────────
 class JSONConnector(BaseConnector):
     """
-    Reads JSON files — handles nested objects, arrays of objects,
+    Reads JSON files. Handles nested objects, arrays of objects,
     and newline-delimited JSON (NDJSON). Flattens nested fields.
     """
 

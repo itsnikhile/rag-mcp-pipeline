@@ -2,7 +2,7 @@
 """
 Validation for the `run_sql` MCP tool.
 
-Defense in depth — the string checks here catch the obvious cases and give the
+Defense in depth. The string checks here catch the obvious cases and give the
 model a clear error message, but the real guarantee comes from the database:
 `run_sql` executes inside a READ ONLY transaction with a statement timeout, so
 even a query that slips past these checks cannot write.

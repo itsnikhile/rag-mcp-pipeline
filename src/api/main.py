@@ -1,6 +1,6 @@
 # src/api/main.py
 """
-FastAPI developer API — exposes RAG search, data ingestion,
+FastAPI developer API. Exposes RAG search, data ingestion,
 profiling, and pipeline management endpoints.
 """
 
