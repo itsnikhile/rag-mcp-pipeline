@@ -1,14 +1,17 @@
-name: RAG Pipeline CI
+name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master, main]
   pull_request:
-    branches: [main]
+    branches: [master, main]
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
 
     services:
       postgres:
@@ -28,11 +31,13 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
           cache: pip
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          pip install -r requirements-dev.txt
+          pip install --no-deps -e .
 
       - name: Lint
         run: |
@@ -42,10 +47,18 @@ jobs:
       - name: Run unit tests
         env:
           DATABASE_URL: postgresql://raguser:ragpass@localhost:5432/ragdb
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: pytest tests/unit/ --cov=src --cov-report=xml -v
 
       - name: Upload coverage
+        if: matrix.python-version == '3.11'
         uses: codecov/codecov-action@v4
         with:
           files: ./coverage.xml
+          fail_ci_if_error: false
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t rag-mcp-pipeline:ci .
