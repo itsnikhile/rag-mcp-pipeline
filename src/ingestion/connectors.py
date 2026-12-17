@@ -9,10 +9,11 @@ from __future__ import annotations
 import json
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import httpx
 import pandas as pd
@@ -45,14 +46,13 @@ class BaseConnector(ABC):
         self.source_id = source_id
 
     @abstractmethod
-    def read(self) -> IngestionResult:
-        ...
+    def read(self) -> IngestionResult: ...
 
     def _add_provenance(self, df: pd.DataFrame) -> pd.DataFrame:
         """Add source tracking columns to every ingested DataFrame."""
-        df["_source_id"]   = self.source_id
+        df["_source_id"] = self.source_id
         df["_ingested_at"] = datetime.utcnow()
-        df["_row_hash"]    = pd.util.hash_pandas_object(df, index=False).astype(str)
+        df["_row_hash"] = pd.util.hash_pandas_object(df, index=False).astype(str)
         return df
 
 
@@ -106,8 +106,12 @@ class CSVConnector(BaseConnector):
 
         if df is None:
             return IngestionResult(
-                source=str(self.path), source_type="csv",
-                rows=0, columns=[], df=pd.DataFrame(), errors=errors
+                source=str(self.path),
+                source_type="csv",
+                rows=0,
+                columns=[],
+                df=pd.DataFrame(),
+                errors=errors,
             )
 
         # Apply column remapping
@@ -116,15 +120,19 @@ class CSVConnector(BaseConnector):
             warnings.append(f"Remapped columns: {self.column_map}")
 
         # Strip whitespace from string columns
-        str_cols = df.select_dtypes(include="object").columns
+        str_cols = df.select_dtypes(include=["object", "string"]).columns
         df[str_cols] = df[str_cols].apply(lambda c: c.str.strip())
 
         df = self._add_provenance(df)
 
         return IngestionResult(
-            source=str(self.path), source_type="csv",
-            rows=len(df), columns=list(df.columns),
-            df=df, errors=errors, warnings=warnings,
+            source=str(self.path),
+            source_type="csv",
+            rows=len(df),
+            columns=list(df.columns),
+            df=df,
+            errors=errors,
+            warnings=warnings,
         )
 
     def _detect_delimiter(self) -> str:
@@ -159,8 +167,12 @@ class JSONConnector(BaseConnector):
             raw = self.path.read_text(encoding="utf-8")
         except Exception as e:
             return IngestionResult(
-                source=str(self.path), source_type="json",
-                rows=0, columns=[], df=pd.DataFrame(), errors=[str(e)]
+                source=str(self.path),
+                source_type="json",
+                rows=0,
+                columns=[],
+                df=pd.DataFrame(),
+                errors=[str(e)],
             )
 
         # Try NDJSON first, then regular JSON
@@ -180,8 +192,12 @@ class JSONConnector(BaseConnector):
                     df = pd.json_normalize([data], max_level=self.flatten_depth)
             except Exception as e:
                 return IngestionResult(
-                    source=str(self.path), source_type="json",
-                    rows=0, columns=[], df=pd.DataFrame(), errors=[str(e)]
+                    source=str(self.path),
+                    source_type="json",
+                    rows=0,
+                    columns=[],
+                    df=pd.DataFrame(),
+                    errors=[str(e)],
                 )
 
         # Flatten column names (replace dots from json_normalize)
@@ -189,9 +205,13 @@ class JSONConnector(BaseConnector):
         df = self._add_provenance(df)
 
         return IngestionResult(
-            source=str(self.path), source_type="json",
-            rows=len(df), columns=list(df.columns),
-            df=df, errors=errors, warnings=warnings,
+            source=str(self.path),
+            source_type="json",
+            rows=len(df),
+            columns=list(df.columns),
+            df=df,
+            errors=errors,
+            warnings=warnings,
         )
 
 
@@ -221,25 +241,31 @@ class PostgresConnector(BaseConnector):
         try:
             engine = sa.create_engine(self.connection_string)
             with engine.connect() as conn:
-                for chunk in pd.read_sql(
-                    text(self.query), conn, chunksize=self.chunk_size
-                ):
+                for chunk in pd.read_sql(text(self.query), conn, chunksize=self.chunk_size):
                     chunks.append(chunk)
 
             df = pd.concat(chunks, ignore_index=True) if chunks else pd.DataFrame()
             df = self._add_provenance(df)
 
             return IngestionResult(
-                source=self.source_id, source_type="postgres",
-                rows=len(df), columns=list(df.columns),
-                df=df, errors=errors, warnings=warnings,
+                source=self.source_id,
+                source_type="postgres",
+                rows=len(df),
+                columns=list(df.columns),
+                df=df,
+                errors=errors,
+                warnings=warnings,
             )
 
         except Exception as e:
             logger.error(f"PostgreSQL read failed for {self.source_id}: {e}")
             return IngestionResult(
-                source=self.source_id, source_type="postgres",
-                rows=0, columns=[], df=pd.DataFrame(), errors=[str(e)]
+                source=self.source_id,
+                source_type="postgres",
+                rows=0,
+                columns=[],
+                df=pd.DataFrame(),
+                errors=[str(e)],
             )
 
 
@@ -307,8 +333,12 @@ class RESTConnector(BaseConnector):
 
         if not all_records:
             return IngestionResult(
-                source=self.url, source_type="rest_api",
-                rows=0, columns=[], df=pd.DataFrame(), errors=errors
+                source=self.url,
+                source_type="rest_api",
+                rows=0,
+                columns=[],
+                df=pd.DataFrame(),
+                errors=errors,
             )
 
         df = pd.json_normalize(all_records)
@@ -316,7 +346,11 @@ class RESTConnector(BaseConnector):
         df = self._add_provenance(df)
 
         return IngestionResult(
-            source=self.url, source_type="rest_api",
-            rows=len(df), columns=list(df.columns),
-            df=df, errors=errors, warnings=warnings,
+            source=self.url,
+            source_type="rest_api",
+            rows=len(df),
+            columns=list(df.columns),
+            df=df,
+            errors=errors,
+            warnings=warnings,
         )
