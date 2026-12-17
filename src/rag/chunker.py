@@ -6,20 +6,24 @@ Supports semantic chunking, fixed-size with overlap, and structured chunking.
 
 from __future__ import annotations
 
+import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
 import pandas as pd
 
+logger = logging.getLogger(__name__)
+
 
 class ChunkStrategy(str, Enum):
-    FIXED       = "fixed"       # Fixed token size with overlap
-    SENTENCE    = "sentence"    # Split on sentence boundaries
-    PARAGRAPH   = "paragraph"   # Split on paragraph breaks
-    SEMANTIC    = "semantic"    # Semantic similarity-based splitting
-    STRUCTURED  = "structured"  # Field-aware chunking for tabular data
+    FIXED = "fixed"  # Fixed token size with overlap
+    SENTENCE = "sentence"  # Split on sentence boundaries
+    PARAGRAPH = "paragraph"  # Split on paragraph breaks
+    # Planned — currently fall back to SENTENCE (a warning is logged):
+    SEMANTIC = "semantic"  # Semantic similarity-based splitting
+    STRUCTURED = "structured"  # Field-aware chunking for tabular data
 
 
 @dataclass
@@ -44,9 +48,21 @@ class DocumentChunker:
         self,
         strategy: ChunkStrategy = ChunkStrategy.SENTENCE,
         chunk_size: int = 512,
-        overlap: int = 64,
+        overlap: int | None = None,
         min_chunk_size: int = 50,
     ):
+        if chunk_size <= 0:
+            raise ValueError(f"chunk_size must be positive, got {chunk_size}")
+        if overlap is None:
+            # Default: 64 words, but never more than a quarter of the chunk.
+            overlap = min(64, chunk_size // 4)
+        if not 0 <= overlap < chunk_size:
+            # overlap >= chunk_size would make the fixed-size window stop
+            # advancing (or walk backwards) and loop forever.
+            raise ValueError(
+                f"overlap must be in [0, chunk_size); got overlap={overlap}, "
+                f"chunk_size={chunk_size}"
+            )
         self.strategy = strategy
         self.chunk_size = chunk_size
         self.overlap = overlap
@@ -61,6 +77,10 @@ class DocumentChunker:
         elif self.strategy == ChunkStrategy.PARAGRAPH:
             pieces = self._paragraph_split(text)
         else:
+            logger.warning(
+                "Chunk strategy %r is not implemented yet; falling back to 'sentence'.",
+                self.strategy.value,
+            )
             pieces = self._sentence_split(text)
 
         pieces = [p for p in pieces if len(p.strip()) >= self.min_chunk_size]
@@ -80,8 +100,13 @@ class DocumentChunker:
             for i, piece in enumerate(pieces)
         ]
 
-    def chunk_dataframe(self, df: pd.DataFrame, text_cols: list[str],
-                        id_col: str | None = None, metadata_cols: list[str] | None = None) -> list[Chunk]:
+    def chunk_dataframe(
+        self,
+        df: pd.DataFrame,
+        text_cols: list[str],
+        id_col: str | None = None,
+        metadata_cols: list[str] | None = None,
+    ) -> list[Chunk]:
         """Chunk a DataFrame by treating each row's text columns as a document."""
         all_chunks = []
         metadata_cols = metadata_cols or []
