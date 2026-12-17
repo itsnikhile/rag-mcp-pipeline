@@ -15,25 +15,33 @@ services:
       retries: 10
 
   api:
-    build: .
+    build:
+      context: ..
+      dockerfile: Dockerfile
     ports:
       - "8000:8000"
     environment:
       DATABASE_URL: postgresql://raguser:ragpass@db:5432/ragdb
-      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in your shell or .env}
     depends_on:
       db:
         condition: service_healthy
-    command: uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
+    command: uvicorn src.api.main:app --host 0.0.0.0 --port 8000
 
   mcp:
-    build: .
+    build:
+      context: ..
+      dockerfile: Dockerfile
     environment:
       DATABASE_URL: postgresql://raguser:ragpass@db:5432/ragdb
-      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in your shell or .env}
     depends_on:
       db:
         condition: service_healthy
+    # The MCP server speaks over stdio, so it is started on demand by the MCP
+    # client (see README), not left running by `docker compose up`.
+    profiles: ["mcp"]
+    stdin_open: true
     command: python -m src.mcp_server.server
 
 volumes:
