@@ -7,9 +7,9 @@
 [![pgvector](https://img.shields.io/badge/Vector%20Store-pgvector-336791?logo=postgresql&logoColor=white)](#-tech-stack)
 [![MCP](https://img.shields.io/badge/MCP-server-8A63D2)](#%EF%B8%8F-mcp-tools)
 
-> RAG infrastructure that turns messy, multi-source data into grounded context for Claude — cleaned and quality-scored on ingest, stored in pgvector, and served through an MCP server and a FastAPI layer with hybrid retrieval.
+> RAG infrastructure that turns messy, multi-source data into grounded context for Claude. Data is cleaned and quality-scored on ingest, stored in pgvector, and served through an MCP server and a FastAPI layer with hybrid retrieval.
 
-Built by [Nikhil E](https://github.com/itsnikhile) — AI & Data Engineer.
+Built by [Nikhil E](https://github.com/itsnikhile), AI & Data Engineer.
 
 <p align="center">
   <img src="docs/assets/how-it-works.gif" width="900"
@@ -18,21 +18,21 @@ Built by [Nikhil E](https://github.com/itsnikhile) — AI & Data Engineer.
 
 ## 🎯 What This Project Does
 
-Most RAG demos start with clean PDFs. Real enterprise data doesn't look like that — it arrives as messy CSVs, inconsistent JSON, database tables, and API responses, with mismatched column names, mixed types, duplicates, and missing values.
+Most RAG demos start with clean PDFs. Real enterprise data doesn't look like that. It arrives as messy CSVs, inconsistent JSON, database tables, and API responses, with mismatched column names, mixed types, duplicates, and missing values.
 
 This system handles that end to end. It ingests **messy, multi-source data**, cleans and normalizes it, chunks and embeds it into a vector store, and exposes it through:
 
 - An **MCP server** so Claude (Claude Code, Claude Desktop, or any MCP client) can search, inspect, profile, and query the data directly
-- A **FastAPI REST layer** — search, ingest, profile, sources, and evaluation endpoints
+- A **FastAPI REST layer** with search, ingest, profile, sources, and evaluation endpoints
 - **Retrieval evaluation** (precision@k, recall@k, MRR) on the same code path that serves queries
 
 ## ✨ Highlights
 
-- **Messy data in, grounded context out** — column-alias remapping (`email_address`, `e_mail`, `mail` → `email`), type coercion, deduplication, and text / date / phone / email standardization before anything is embedded
-- **Data quality is measured, not assumed** — every source is profiled for null rates, duplicate rate, cardinality, outliers, and schema drift, with a 0.0–1.0 quality score returned on ingest
-- **Hybrid retrieval** — dense embeddings (pgvector, HNSW) and Postgres full-text search (GIN) fused with Reciprocal Rank Fusion
-- **Built for agents** — 5 MCP tools, including a SQL tool that runs inside a read-only transaction with a timeout and a hard row cap
-- **Evaluation is a first-class endpoint** — `POST /evaluate` on labeled test queries
+- **Messy data in, grounded context out:** column-alias remapping (`email_address`, `e_mail`, `mail` → `email`), type coercion, deduplication, and text / date / phone / email standardization before anything is embedded
+- **Data quality is measured, not assumed:** every source is profiled for null rates, duplicate rate, cardinality, outliers, and schema drift, with a 0.0 to 1.0 quality score returned on ingest
+- **Hybrid retrieval:** dense embeddings (pgvector, HNSW) and Postgres full-text search (GIN) fused with Reciprocal Rank Fusion
+- **Built for agents:** 5 MCP tools, including a SQL tool that runs inside a read-only transaction with a timeout and a hard row cap
+- **Evaluation is a first-class endpoint:** `POST /evaluate` on labeled test queries
 
 ## 🔀 How hybrid search works
 
@@ -41,7 +41,7 @@ This system handles that end to end. It ingests **messy, multi-source data**, cl
        alt="Animated Reciprocal Rank Fusion example. Dense search ranks late-ship-1042, delay-policy, refund-2210, weather-ops, carrier-sla. Full-text ranks refund-2210, late-ship-1042, refund-policy, carrier-sla, returns-faq. Each chunk scores 1/(60+rank) per list; summing gives the fused order late-ship-1042, refund-2210, carrier-sla, delay-policy, refund-policy.">
 </p>
 
-The question is embedded with the same model used at indexing time. Dense (cosine, HNSW) and full-text (`ts_rank`, GIN) retrieval each return a ranked list, and each chunk scores `Σ 1 / (60 + rank)` across the lists it appears in. RRF works on **ranks**, not raw scores, so cosine similarity and `ts_rank` never need to be put on the same scale — and chunks that both retrievers agree on rise to the top. Every result keeps its `source_id`.
+The question is embedded with the same model used at indexing time. Dense (cosine, HNSW) and full-text (`ts_rank`, GIN) retrieval each return a ranked list, and each chunk scores `Σ 1 / (60 + rank)` across the lists it appears in. RRF works on **ranks**, not raw scores, so cosine similarity and `ts_rank` never need to be put on the same scale, and chunks that both retrievers agree on rise to the top. Every result keeps its `source_id`.
 
 ## 🛠️ MCP Tools
 
@@ -55,13 +55,13 @@ The MCP server (`rag-data-server`, stdio transport) registers 5 tools:
 | `profile_dataset` | Run a data quality profile on an indexed source |
 | `run_sql` | Run a read-only `SELECT` / `WITH` query (see guardrails below) |
 
-**`run_sql` guardrails** — queries are validated in `src/mcp_server/sql_guard.py` (single statement, `SELECT`/`WITH` only, comments stripped), wrapped so the row cap (default 100, max 1000) always applies, and executed inside a `READ ONLY` transaction with a statement timeout (`MCP_SQL_TIMEOUT_MS`, default 15 s). The database enforces read-only even if a query slips past the string checks. In production, also point the MCP server at a database role that only has `SELECT` grants.
+**`run_sql` guardrails:** queries are validated in `src/mcp_server/sql_guard.py` (single statement, `SELECT`/`WITH` only, comments stripped), wrapped so the row cap (default 100, max 1000) always applies, and executed inside a `READ ONLY` transaction with a statement timeout (`MCP_SQL_TIMEOUT_MS`, default 15 s). The database enforces read-only even if a query slips past the string checks. In production, also point the MCP server at a database role that only has `SELECT` grants.
 
 ## ▶️ Demo
 
 Once the API is running (see Quick Start below):
 
-**1. Ingest a CSV — cleaned, profiled, chunked, embedded, and indexed in one call:**
+**1. Ingest a CSV, cleaned, profiled, chunked, embedded, and indexed in one call:**
 
 ```bash
 curl -X POST http://localhost:8000/ingest \
@@ -84,7 +84,7 @@ curl -X POST http://localhost:8000/search \
   -d '{ "query": "your natural language question", "top_k": 5 }'
 ```
 
-Each result returns the chunk content, `source_id`, relevance `score`, `rank`, and metadata — plus the query `latency_ms`.
+Each result returns the chunk content, `source_id`, relevance `score`, `rank`, and metadata, plus the query `latency_ms`.
 
 **3. List what's indexed, or evaluate retrieval quality:**
 
@@ -101,7 +101,7 @@ curl -X POST http://localhost:8000/evaluate \
   }'
 ```
 
-**4. Or let Claude use the data directly** — add the server to your MCP client config (e.g. Claude Desktop's `claude_desktop_config.json`):
+**4. Or let Claude use the data directly:** add the server to your MCP client config (e.g. Claude Desktop's `claude_desktop_config.json`):
 
 ```json
 {
@@ -184,17 +184,17 @@ export DATABASE_URL="postgresql://raguser:ragpass@localhost:5432/ragdb"
 uvicorn src.api.main:app --reload --port 8000
 ```
 
-The credentials above are local-development defaults that match `infra/docker-compose.yml` and CI — use real secrets anywhere else.
+The credentials above are local-development defaults that match `infra/docker-compose.yml` and CI. Use real secrets anywhere else.
 
 ### 3. Connect Claude
 
-Add the MCP server as shown in [Demo step 4](#%EF%B8%8F-demo). The MCP server speaks stdio, so your MCP client starts it on demand — there is nothing to leave running.
+Add the MCP server as shown in [Demo step 4](#%EF%B8%8F-demo). The MCP server speaks stdio, so your MCP client starts it on demand, so there is nothing to leave running.
 
 ## 📡 API Endpoints
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `POST` | `/search` | Hybrid or dense search (`query`, `top_k` 1–50, optional `source_filter`, `hybrid` on by default) |
+| `POST` | `/search` | Hybrid or dense search (`query`, `top_k` 1 to 50, optional `source_filter`, `hybrid` on by default) |
 | `POST` | `/ingest` | Ingest, clean, chunk, embed, and index a CSV / JSON source; returns rows, chunks, quality score, issues |
 | `POST` | `/profile` | Data quality profile for an indexed source, including its quality score |
 | `GET` | `/sources` | Indexed sources with chunk counts and first / last indexed times |
@@ -205,11 +205,11 @@ Add the MCP server as shown in [Demo step 4](#%EF%B8%8F-demo). The MCP server sp
 Retrieval quality is evaluated with the same code path used to serve queries:
 
 - **Metrics:** precision@k, recall@k, and MRR, computed by `VectorStore.evaluate_retrieval()` and exposed through `POST /evaluate`
-- **Inputs:** labeled test queries — `{ "query": "...", "relevant_ids": ["chunk_id", ...] }`
+- **Inputs:** labeled test queries, `{ "query": "...", "relevant_ids": ["chunk_id", ...] }`
 - **Latency** is returned on every `/search` response (`latency_ms`)
-- **Data quality** is scored on every ingest (0.0–1.0, penalizing null rate, duplicate rate, and detected anomalies), so a bad source is visible before it degrades answers
+- **Data quality** is scored on every ingest (0.0 to 1.0, penalizing null rate, duplicate rate, and detected anomalies), so a bad source is visible before it degrades answers
 
-Scores depend on your data and labeled set — run `/evaluate` against your own sources.
+Scores depend on your data and labeled set, so run `/evaluate` against your own sources.
 
 ## 🗂️ Project Structure
 
@@ -248,10 +248,10 @@ rag-mcp-pipeline/
 |---|---|
 | Language | Python 3.11+ |
 | Data ingestion | pandas, SQLAlchemy, httpx |
-| Cleaning & profiling | pandas, NumPy — custom normalizer & profiler |
-| Chunking | Custom `DocumentChunker` — fixed (with overlap), sentence, paragraph |
+| Cleaning & profiling | pandas, NumPy, custom normalizer and profiler |
+| Chunking | Custom `DocumentChunker`: fixed (with overlap), sentence, paragraph |
 | Embeddings | OpenAI `text-embedding-3-small` (1536 dims, batched) |
-| Vector store | PostgreSQL 16 + pgvector — HNSW (vectors), GIN (full-text) |
+| Vector store | PostgreSQL 16 + pgvector, HNSW (vectors), GIN (full-text) |
 | Retrieval | Hybrid dense + full-text, Reciprocal Rank Fusion (k = 60) |
 | MCP server | MCP Python SDK 1.x, stdio transport |
 | API | FastAPI + Uvicorn, Pydantic models |
@@ -270,7 +270,7 @@ The unit tests need no database or API key: the search SQL is checked by renderi
 
 ## 🗺️ Roadmap
 
-- Semantic and structured (field-aware) chunking — the enum values exist and currently fall back to sentence chunking with a logged warning
+- Semantic and structured (field-aware) chunking. The enum values exist and currently fall back to sentence chunking with a logged warning
 - Integration tests against the pgvector service container in CI
 - Expose the PostgreSQL and REST API connectors through `POST /ingest` (the API route handles CSV / JSON today)
 - Publish evaluation results on a sample dataset as a worked example
